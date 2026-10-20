@@ -1,0 +1,3 @@
+# torch and comfy_api come with ComfyUI.
+# Optional, for Seamless Edges, Auto-Detect Edit Region and Smart outpaint fill:
+# opencv-python
