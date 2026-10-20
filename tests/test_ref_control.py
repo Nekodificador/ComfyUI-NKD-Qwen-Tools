@@ -55,20 +55,44 @@ def test_global_bias_placement():
     override, opts = wrapper(ex, x, None, context, refs, slots, {})
     col = override.col_bias
     assert torch.allclose(col[2:8], torch.tensor(math.log(2.0))), col
-    assert torch.allclose(col[11:20], torch.tensor(math.log(2.0) + math.log(0.5)))
+    assert torch.allclose(col[11:20], torch.tensor(math.log(2.0) + qi21._log_odds(0.5)))
     assert col[:2].abs().sum() == 0 and col[8:11].abs().sum() == 0 and col[20:].abs().sum() == 0
     print("global + per-ref bias placement OK")
 
 
-def test_prefix_queries_untouched():
+def test_prefix_queries_before_reference_untouched():
     x, context, refs, slots, key_len = layout()
     ex = FakeExecutor()
     override, opts = qi21._RefControlWrapper([qi21.RefControl(index=0, weight=3.0)])(ex, x, None, context, refs, slots, {})
     q = torch.randn(1, 8, HEADS * D)
-    k = torch.randn(1, 8, HEADS * D)                 # a prefix segment: shorter keys
+    k = torch.randn(1, 8, HEADS * D)                 # ref 0's own segment: keys end with it
     out = override(sdpa, q, k, k, HEADS, mask=None, transformer_options=opts)
     assert torch.allclose(out, sdpa(q, k, k, HEADS))
-    print("prefix queries untouched OK")
+    print("prefix queries before the reference untouched OK")
+
+
+def test_text_after_reference_biased():
+    # text segment [8:11] reads keys [0:11] causally; ref 0 is keys [2:8]
+    x, context, refs, slots, key_len = layout()
+    sched = [1.0, 0.0]                                 # the curve must not reach the cached prefix
+    override, opts = qi21._RefControlWrapper([qi21.RefControl(index=0, weight=0.4, schedule=sched)])(FakeExecutor(), x, None, context, refs, slots, {})
+    q = torch.randn(1, 3, HEADS * D)
+    k = torch.randn(1, 11, HEADS * D)
+    causal = torch.ones(3, 11, dtype=torch.bool).tril(8)
+    out = override(sdpa, q, k, k, HEADS, mask=causal, transformer_options=opts)
+    dense = torch.zeros(3, 11)
+    dense[:, 2:8] = qi21._log_odds(0.4)
+    dense = dense.masked_fill(~causal, float("-inf"))
+    assert torch.allclose(out, sdpa(q, k, k, HEADS, mask=dense[None, None]), atol=1e-5)
+    print("text after the reference biased OK")
+
+
+def test_strength_mapping():
+    assert qi21._log_odds(1.0) == 0.0 and qi21._log_odds(0.0) == qi21._LOG_FLOOR
+    assert abs(qi21._log_odds(1e-6) - math.log(0.03)) < 1e-4
+    vals = [qi21._log_odds(a / 10) for a in range(1, 21)]
+    assert vals == sorted(vals)
+    print("strength mapping OK")
 
 
 def test_region_chunked_matches_dense():
@@ -111,6 +135,8 @@ def test_out_of_range_index_errors():
 
 if __name__ == "__main__":
     test_global_bias_placement()
-    test_prefix_queries_untouched()
+    test_prefix_queries_before_reference_untouched()
+    test_text_after_reference_biased()
+    test_strength_mapping()
     test_region_chunked_matches_dense()
     test_out_of_range_index_errors()

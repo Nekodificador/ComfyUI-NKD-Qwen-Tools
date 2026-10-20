@@ -2,8 +2,10 @@
 
 Sequence layout the model builds (comfy/ldm/qwen_image21/model.py build_sequence):
 text with each reference latent spliced in at its image slot, target last. Text
-and reference K/V are cached once per run and never attend to the target, so
-reference control acts only on the target's queries — through
+and reference K/V are cached once per run and never attend to the target.
+Reference control biases the target's queries every step, and the queries of
+the text and references that follow a reference (they read it causally) with
+the flat weight, since that prefix is computed once — all through
 `optimized_attention_override`, the one hook that keeps the prefix cache on.
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ LATENT_GRID = 16   # the VAE's own multiple
 DEFAULT_MP = 2.0   # the model's native resolution
 
 _LOG_FLOOR = math.log(1e-9)          # "removed" stays finite in fp16/bf16
+_DILUTE = math.log(1 / 0.03)         # measured: a reference reads as removed from ×0.03 odds down
 _MASK_CHUNK_ELEMENTS = 1 << 25       # target-query rows per regional mask chunk ≈ 64 MB fp16
 _WRAPPER_KEY = "nkd_qwen_reference_control"
 
@@ -93,6 +96,18 @@ def _curve_value(schedule, progress: float) -> float:
     return vals[lo] + (vals[hi] - vals[lo]) * (pos - lo)
 
 
+def _log_odds(amount: float) -> float:
+    """Strength (1 = native) -> attention logit bias. Below 1 the odds fall
+    exponentially so the visible change spans the slider instead of its last
+    tenth; 0 removes the reference."""
+    if amount <= 0.0:
+        return _LOG_FLOOR
+    if amount < 1.0:
+        return _DILUTE * (amount - 1.0)
+    # ponytail: boost side keeps plain odds, uncalibrated — sweep it before remapping
+    return math.log(amount)
+
+
 def _step_progress(transformer_options) -> float:
     # by step index, not sigma value: flow schedules stay high for most of the run
     sigmas = transformer_options.get("sigmas")
@@ -148,26 +163,29 @@ class _RefControlWrapper:
         progress = _step_progress(transformer_options)
         col_bias = torch.zeros(key_len, device=x.device)
         regions = []
+        prefix = []
         for c in self.controls:
             if c.index is not None and c.index >= len(refs):
                 raise ValueError(f"NKD Reference Control: reference {c.index} selected, but the conditioning has {len(refs)} reference(s) (ref_0 … ref_{len(refs) - 1}).")
-            amount = c.weight * (1.0 if c.schedule is None else _curve_value(c.schedule, progress))
-            log_w = math.log(amount) if amount > 1e-9 else _LOG_FLOOR
+            log_w = _log_odds(c.weight * (1.0 if c.schedule is None else _curve_value(c.schedule, progress)))
+            flat_w = _log_odds(c.weight)
             for a, b in (spans if c.index is None else [spans[c.index]]):
                 col_bias[a:b] += log_w
+                if flat_w != 0.0:
+                    prefix.append((a, b, flat_w))
                 if c.mask is not None:
                     in_b = math.log(max(c.region_weight, 1e-9))
                     out_b = math.log(max(1.0 - c.outside_suppression, 1e-9))
                     rows = out_b + (in_b - out_b) * _region_rows(c.mask, h, w, c.region_hardness, x.device)
                     regions.append((a, b, rows))
 
-        if not regions and not col_bias.any():
+        if not regions and not prefix and not col_bias.any():
             return executor(x, timestep, context, ref_latents, image_slots, transformer_options, **kwargs)
 
         model = executor.class_obj
         options = dict(transformer_options)
         options["optimized_attention_override"] = _RefAttention(
-            key_len, col_bias, regions,
+            key_len, col_bias, regions, prefix,
             [block.attn.comfy_attention for block in model.transformer_blocks],
             options.get("optimized_attention_override"),
         )
@@ -175,13 +193,13 @@ class _RefControlWrapper:
 
 
 class _RefAttention:
-    """Adds the reference bias to the target queries' attention logits. Text and
-    reference queries (shorter keys) pass through, so the cached prefix is the
-    same one native sampling would build."""
-    def __init__(self, key_len, col_bias, regions, attention_modules, previous):
+    """Adds the reference bias to the target queries' attention logits, and the
+    flat bias to prefix queries (shorter keys) that come after a reference."""
+    def __init__(self, key_len, col_bias, regions, prefix, attention_modules, previous):
         self.key_len = key_len
         self.col_bias = col_bias
         self.regions = regions
+        self.prefix = prefix
         self.attention_modules = attention_modules
         self.previous = previous
 
@@ -197,7 +215,15 @@ class _RefAttention:
             return function(q_, k, v, heads, mask=mask_, **kwargs)
 
         if k.shape[1] != self.key_len:
-            return run(q, mask)
+            # a block-causal segment: its queries are the last rows before the key end
+            start = k.shape[1] - q.shape[1]
+            seen = [(a, b, lw) for a, b, lw in self.prefix if b <= start]
+            if not seen:
+                return run(q, mask)
+            bias = torch.zeros(k.shape[1], device=q.device, dtype=q.dtype)
+            for a, b, lw in seen:
+                bias[a:b] += lw
+            return run(q, _merge_mask(mask, bias.view(1, 1, 1, -1).expand(1, 1, q.shape[1], -1)))
         col = self.col_bias.to(q.dtype)
         if not self.regions:
             return run(q, _merge_mask(mask, col.view(1, 1, 1, -1)))
