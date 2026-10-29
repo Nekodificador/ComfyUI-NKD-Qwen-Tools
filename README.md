@@ -33,4 +33,4 @@ Ideas for reference strength and for realigning drifted edits came from [capitan
 
 ## License
 
-MIT
+GPL-3.0. See [LICENSE](LICENSE).
