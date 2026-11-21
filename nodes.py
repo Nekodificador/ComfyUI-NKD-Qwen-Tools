@@ -48,6 +48,24 @@ class NKDQwenPresampling(io.ComfyNode):
                 io.Model.Input("model", tooltip="Your Qwen Image 2.1 model."),
                 io.Clip.Input("clip", tooltip="The text encoder that goes with the model."),
                 io.Vae.Input("vae", tooltip="The VAE that goes with the model."),
+                io.Autogrow.Input(
+                    "ref_images",
+                    template=io.Autogrow.TemplatePrefix(
+                        input=io.Image.Input("img", optional=True,
+                            tooltip=(
+                                "ref_0 is your main image — the one you want to edit or use "
+                                "as a starting point. Extra slots (ref_1, ref_2…) give the "
+                                "model more images to draw from."
+                            )),
+                        prefix="ref_",
+                        min=1,
+                        max=_MAX_REFS,
+                    ),
+                    tooltip=(
+                        "Connect your input image to ref_0. More slots appear automatically "
+                        "when you add extra reference images."
+                    ),
+                ),
 
                 io.String.Input("positive", default="", multiline=True,
                     tooltip="Describe what you want in the image. Qwen likes long, detailed prompts."),
@@ -131,25 +149,6 @@ class NKDQwenPresampling(io.ComfyNode):
                         "index 1 controls the whole pack."
                     ),
                     display_name="Pack References"),
-
-                io.Autogrow.Input(
-                    "ref_images",
-                    template=io.Autogrow.TemplatePrefix(
-                        input=io.Image.Input("img", optional=True,
-                            tooltip=(
-                                "ref_0 is your main image — the one you want to edit or use "
-                                "as a starting point. Extra slots (ref_1, ref_2…) give the "
-                                "model more images to draw from."
-                            )),
-                        prefix="ref_",
-                        min=1,
-                        max=_MAX_REFS,
-                    ),
-                    tooltip=(
-                        "Connect your input image to ref_0. More slots appear automatically "
-                        "when you add extra reference images."
-                    ),
-                ),
 
                 io.Mask.Input("mask", optional=True,
                     tooltip=(
