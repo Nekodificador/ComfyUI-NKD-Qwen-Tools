@@ -4,7 +4,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "comfyui-nkd-qwen-tools"
-version = "0.2.1"
+version = "0.2.2"
 description = "NKD Qwen Presampling and Postsampling nodes for Qwen Image 2.1 workflows in ComfyUI"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -17,3 +17,4 @@ Repository = "https://github.com/Nekodificador/ComfyUI-NKD-Qwen-Tools"
 [tool.comfy]
 PublisherId = "nekodificador"
 DisplayName = "NKD Qwen Tools"
+Banner = "https://raw.githubusercontent.com/Nekodificador/ComfyUI-NKD-Qwen-Tools/master/docs/banner.svg"
