@@ -28,7 +28,7 @@ The mode comes from what you connect. No image means text-to-image. An image on 
 The main image and the canvas always share one size. Qwen places its references over the canvas, so a reference of a different size shifts the edit; keeping them equal is what stops that.
 
 Inputs:
-- `model`, `clip`, `vae`: a Qwen Image 2.1 set. Other models raise an error.
+- `model`, `clip`, `vae`: a Qwen Image 2.1 set ([files and folders](../README.md#models)). Other models raise an error.
 - `positive`, `negative`: the prompts. Qwen likes long, detailed prompts. The negative only does something with CFG above 1.
 - `ref_images`: `ref_0` is the image you edit, `ref_1` onward are extra references. Up to 16. Images with transparency are accepted.
 - `mask` (optional): white is regenerated, black is kept.
