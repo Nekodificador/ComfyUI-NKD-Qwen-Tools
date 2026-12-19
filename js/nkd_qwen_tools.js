@@ -1,6 +1,6 @@
 import { app } from "../../scripts/app.js";
 
-console.log("[NKD Qwen Tools] rev 0.1.0");
+console.log("[NKD Qwen Tools] rev 0.2.2");
 
 function hideWidget(widget) {
     widget.hidden = true;                              // classic canvas render (1.0)

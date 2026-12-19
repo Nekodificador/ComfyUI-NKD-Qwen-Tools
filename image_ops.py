@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import Optional, Tuple
 import importlib.util
+import logging
 import math
 import numpy as np
 import torch
@@ -87,7 +88,8 @@ def _outpaint_fill(canvas: torch.Tensor, content: torch.Tensor,
             if res.shape[-1] == 4:
                 res[mask > 0, 3] = 1.0
             return torch.from_numpy(res).unsqueeze(0).to(canvas.dtype).to(canvas.device)
-        except Exception:
+        except Exception as e:
+            logging.warning(f"NKD Qwen Tools: Smart outpaint fill is not available ({e}), using Gray.")
             fill = "gray"  # fall through to flat fill
 
     if fill == "white":
@@ -690,7 +692,7 @@ def _hybrid_diff(orig_rgb, gen_rgb, blur_k):
 def _mad_threshold(diff, valid, k=6.0, lo=3.0, hi=60.0):
     sample = diff[valid > 0.5] if (valid is not None and valid.sum() > 100) else diff.ravel()
     if sample.size > 50000:
-        sample = np.random.choice(sample, 50000, replace=False)
+        sample = np.random.default_rng(0).choice(sample, 50000, replace=False)  # fixed seed: same images, same region
     med = float(np.median(sample))
     mad = max(float(np.median(np.abs(sample - med))), 0.5)
     return float(np.clip(med + k * mad, lo, hi))
@@ -796,17 +798,10 @@ def _mask_grow_px(mask, grow_px):
 def _mask_fill_holes(mask):
     import cv2
     binary = (mask > 0.5).astype(np.uint8)
-    h, w = binary.shape
-    n, labeled = cv2.connectedComponents(binary, connectivity=8)
-    out = binary.copy()
-    for idx in range(1, n):
-        island = (labeled == idx).astype(np.uint8)
-        padded = np.zeros((h + 2, w + 2), dtype=np.uint8)
-        padded[1:h + 1, 1:w + 1] = island
-        inv = 1 - padded
-        cv2.floodFill(inv, None, (0, 0), 0)
-        out = np.clip(out + inv[1:h + 1, 1:w + 1], 0, 1).astype(np.uint8)
-    return out.astype(np.float32)
+    # Padded by one so the outside is a single region: what the flood can't reach is a hole.
+    holes = 1 - np.pad(binary, 1)
+    cv2.floodFill(holes, None, (0, 0), 0)
+    return (binary | holes[1:-1, 1:-1]).astype(np.float32)
 
 
 def _mask_drop_specks(mask, min_area_px: int):
